@@ -1,6 +1,7 @@
 import {CHUNK,random,importKey,wrap,unwrap,seal,open,utf8,decode,b64,unb64,delayFor,context} from './crypto.js';
 import {openDB,get,all,put,remove,cleanup} from './db.js';
 const $=id=>document.getElementById(id);
+$('app-version').textContent='v1.1';
 const gate=$('gate'),vault=$('vault'),viewer=$('viewer'),picker=$('picker'),grid=$('grid');
 const fmt=n=>!Number.isFinite(n)?'不明':n<1024? n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(2)+' GB';
 const time=n=>!Number.isFinite(n)?'—':Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0');
@@ -22,13 +23,25 @@ function closeDialogs(){
  for(const d of document.querySelectorAll('dialog'))if(d.open)d.close();
  $('change-form').reset();$('detail-content').replaceChildren();$('confirm-text').textContent='';$('settings-status').textContent='';confirmIds=[];
 }
-function lock(reason='ロックしました。'){
+// Hide the entire document before cleanup; OS snapshots can precede any web event.
+function concealScreen(){
+ if(document.documentElement.classList.contains('privacy-shield'))return;
+ document.documentElement.classList.add('privacy-shield');
+ // Force style/layout resolution before potentially expensive media and DOM cleanup.
+ void document.documentElement.offsetHeight;
+}
+function revealScreen(){
+ if(!document.hidden)document.documentElement.classList.remove('privacy-shield');
+}
+function lock(reason='ロックしました。',keepShield=false){
+ concealScreen();
  epoch++;master=null;playing=false;items=[];pointers.clear();origin=null;pinch=null;selected.clear();selectMode=false;pendingFiles=null;last=Date.now();
  if(previewCleanup)previewCleanup();
  stripMedia();closeDialogs();for(const u of thumbURLs)URL.revokeObjectURL(u);thumbURLs=[];grid.replaceChildren();
  $('auth-form').reset();$('count').textContent='';$('selected-count').textContent='';$('usage').textContent='';$('quota').textContent='';$('persist').textContent='';$('offline').textContent='';message('');show($('selection-tools'),false);show(vault,false);show(gate,true);
  if(!pickerOpen)picker.value='';
  renderGate(reason);
+ if(!keepShield)revealScreen();
 }
 function renderGate(note){
  if(!ready)return;
@@ -50,7 +63,7 @@ async function failed(){
 async function start(){
  if(!isSecureContext||!crypto.subtle||!navigator.serviceWorker||!navigator.locks){$('gate-caption').textContent='この環境では安全に起動できません。';$('gate-message').textContent='最新版のiPad SafariでHTTPSから開いてください。';return}
  try{
- await navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'all'});
+ await navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'});
  await navigator.serviceWorker.ready;
  navigator.locks.request('LibraryVault-exclusive-v1',{ifAvailable:true},async lk=>{
  if(!lk){$('gate-caption').textContent='別のLibrary画面が開いています。';$('gate-message').textContent='他の画面を閉じてから再起動してください。';return}
@@ -143,9 +156,10 @@ async function importFiles(files){
  }catch(e){if(active(token))message(safeError(e))}finally{busy(false);if(active(token))renderGrid();renderGate()}
 }
 $('import-btn').onclick=()=>{if(!master||working)return;pickerOpen=true;picker.value='';picker.click()};
-picker.addEventListener('cancel',()=>{pickerOpen=false;pendingFiles=null;picker.value=''});
+picker.addEventListener('cancel',()=>{pickerOpen=false;pendingFiles=null;picker.value='';if(document.hasFocus())revealScreen()});
 picker.addEventListener('change',()=>{
  const files=Array.from(picker.files||[]);pickerOpen=false;picker.value='';
+ if(document.hasFocus())revealScreen();
  if(!files.length)return;
  if(master&&!document.hidden)importFiles(files);
  else if(!document.hidden){pendingFiles=files;renderGate('取り込みを続けるにはロックを解除してください。')}else{renderGate('取り込みが中断されました。解除後に再度選択してください。')}
@@ -203,10 +217,27 @@ $('change-form').onsubmit=async e=>{e.preventDefault();if(!master||working)retur
  }catch(e){if(active(token))$('settings-status').textContent=safeError(e)}finally{if(raw)raw.fill(0);old=pw=again='';busy(false);renderGate()}
 };
 $('lock-btn').onclick=()=>lock();
-document.addEventListener('visibilitychange',()=>{if(document.hidden)lock();else renderGate()});
-window.addEventListener('pagehide',()=>lock());
-window.addEventListener('pageshow',e=>{if(e.persisted)lock()});
-document.addEventListener('freeze',()=>lock());
+// A window blur may arrive before visibilitychange on some platforms.
+window.addEventListener('blur',()=>{
+ concealScreen();
+ // A native picker may blur the page without backgrounding it.
+ // Mask it, but preserve the existing import workflow until actual hiding.
+ if(!pickerOpen&&(master||authBusy))lock('ロックしました。',true);
+});
+window.addEventListener('focus',()=>{if(!document.hidden){revealScreen();renderGate()}});
+// If WebKit misses the foreground event, a tap on the blank screen returns to a locked gate.
+document.addEventListener('pointerdown',e=>{
+ if(e.isTrusted&&!document.hidden&&document.documentElement.classList.contains('privacy-shield')){
+  e.preventDefault();e.stopImmediatePropagation();pickerOpen=false;lock();
+ }
+},true);
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)lock('ロックしました。',true);
+ else{revealScreen();renderGate()}
+});
+window.addEventListener('pagehide',()=>lock('ロックしました。',true));
+window.addEventListener('pageshow',e=>{if(e.persisted)lock('ロックしました。',document.hidden);else revealScreen()});
+document.addEventListener('freeze',()=>lock('ロックしました。',true));
 for(const event of ['pointerdown','touchstart','keydown','input'])document.addEventListener(event,()=>{if(master)last=Date.now()},{passive:true});
 setInterval(()=>{if(master&&!playing&&Date.now()-last>=300000)lock('無操作のためロックしました。');if(!master&&ready)renderGate()},500);
 document.addEventListener('contextmenu',e=>{if(master)e.preventDefault()});
